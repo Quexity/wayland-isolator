@@ -17,6 +17,12 @@ if [[ $(realpath -e /home) == /var/home && -L /home ]]; then
     [[ $private_home == /var/home/* && -d $private_home ]] || exit 1
   fi
 fi
+# A started session uses a neutral path to the same private profile. Host
+# paths still locate runtimes on the outside of the namespace.
+if [[ $mode == start ]]; then
+  if [[ ${home_layout[0]} == --dir ]]; then private_home=/var/home/prism-session
+  else private_home=/home/prism-session; fi
+fi
 # On Atomic /usr/local points into /var. Create only the private target
 # directory. Never bind the host's /var/usrlocal or preserve its executables.
 shim=/usr/local/bin
@@ -32,11 +38,12 @@ args=(--unshare-all --die-with-parent --new-session --clearenv
   --dir "/run/user/$UID" --dir "$private_home" --dir /var/tmp
   --ro-bind "$PWD/isolate" /entry --ro-bind "$PWD/src" /lab --chdir /lab
   "${shim_layout[@]}" --tmpfs "$shim" --ro-bind "$PWD/src/xdg-open" "$shim/xdg-open"
-  --setenv HOME "$private_home" --setenv USER "$(id -un)" --setenv LANG C.UTF-8
+  --setenv HOME "$private_home" --setenv LANG C.UTF-8
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv XDG_RUNTIME_DIR "/run/user/$UID"
   --setenv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/no-system-bus
   --setenv GSETTINGS_BACKEND memory --setenv NO_AT_BRIDGE 1
   --setenv OUTER_NETWORK "$outer" --setenv RUN_UID "$UID")
+if [[ $mode != start ]]; then args+=(--setenv USER "$(id -un)"); fi
 if [[ -f /usr/share/prism-fhs ]]; then
   args+=(--ro-bind /nix/store /nix/store --setenv GI_TYPELIB_PATH /usr/lib/girepository-1.0)
   if [[ -d /run/opengl-driver ]]; then args+=(--ro-bind /run/opengl-driver /run/opengl-driver); fi
@@ -159,14 +166,20 @@ fi
 if [[ $mode == check || $mode == start ]]; then
   # Share ONLY pasta's inner network. The session verifies its namespace before use.
   resolver=$(mktemp -d)
-  trap 'rm -f "$resolver/resolv" "$resolver/plan" "$resolver/passwd"; rmdir "$resolver"' EXIT
-  # Retain Default's existing identity. Give each additional private login
-  # a stable local Unix name, without changing its numeric UID or machine ID.
-  if [[ $mode == start && $session != default ]]; then
-    alias_name=$(HOME="$private_home" python3 -IB src/session_user.py "$session" "$resolver/passwd")
-    [[ $alias_name =~ ^ri-[0-9a-f]{10}$ ]]
-    args+=(--ro-bind "$resolver/passwd" /etc/passwd
+  trap 'rm -f "$resolver/resolv" "$resolver/plan" "$resolver/passwd" "$resolver/group" "$resolver/empty"; rmdir "$resolver"' EXIT
+  # Keep numeric IDs and machine identity. Only change the guest login display
+  # and strip the host login from the conventional account database surfaces.
+  if [[ $mode == start ]]; then
+    alias_name=$(HOME="$private_home" python3 -IB src/session_user.py "$session" "$resolver/passwd" "$resolver/group")
+    [[ $alias_name == prism-session || $alias_name =~ ^ri-[0-9a-f]{10}$ ]]
+    args+=(--ro-bind "$resolver/passwd" /etc/passwd --ro-bind "$resolver/group" /etc/group
            --setenv USER "$alias_name" --setenv LOGNAME "$alias_name")
+    touch "$resolver/empty"
+    for file in passwd- group- subuid subuid- subgid subgid-; do
+      if [[ -f /etc/$file && ! -L /etc/$file ]]; then
+        args+=(--ro-bind "$resolver/empty" "/etc/$file")
+      fi
+    done
   fi
   python3 -IB src/dns_plan.py "$resolver/resolv" >"$resolver/plan"
   mapfile -t dns <"$resolver/plan"

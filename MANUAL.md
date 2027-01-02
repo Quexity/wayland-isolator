@@ -1,4 +1,4 @@
-# Prism Isolator 2.2.19-experimental manual
+# Prism Isolator 2.2.20-experimental manual
 
 A local Linux desktop viewer for Cordial and other trusted X11 apps. Both Normal and Dev use approved Cordial. App library buttons open local file pickers. They do not transmit any files.
 
@@ -10,8 +10,8 @@ Normal is the default when no mode has been chosen. Stop all sessions to switch 
 
 Run the matching installer as your regular user.
 
-    bash Prism-Isolator-2.2.19-experimental-Revolution.sh --check
-    bash Prism-Isolator-2.2.19-experimental-Revolution.sh
+    bash Prism-Isolator-2.2.20-experimental-Revolution.sh --check
+    bash Prism-Isolator-2.2.20-experimental-Revolution.sh
 
 ## Cordial setup
 
@@ -123,6 +123,10 @@ Verified with an offline hotfix5 client and mock browser. Actual Discord and Pat
 ## Reset a session
 
 Open **Edit session → Reset session data** after stopping the session. Reset permanently clears private app files, including Revolution and Cordial settings, sign-ins, downloads, caches and session logs. The session name, manager preferences and shared app library stay in place. Default can be reset. **Remove from manager** archives a named session and keeps its files for Restore.
+
+## Private login name
+
+A started session uses a private Unix login name and home path. Its existing profile stays on disk in the same place. The device identity and network setup remain the same, so services can still apply their device and seat limits.
 
 ## Session timezone
 

@@ -1,4 +1,8 @@
-# Prism Isolator 2.2.19-experimental
+# Prism Isolator 2.2.20-experimental
+
+Started sessions use a private login name and neutral home path. This keeps the desktop login name out of the usual guest account lookup and home path, including in Default. Existing profile files stay in place. Prism preserves the device identity and network setup, and this change does not change Relay seat limits.
+
+## Previous experimental release 2.2.19
 
 Use **Edit session** to rename, remove from the manager, or reset a stopped session. Reset permanently deletes that session’s private app data and logs, including sign-ins and downloads. Its name, identity, manager preferences, and shared app library are retained. Default can be reset but remains in the manager.
 
