@@ -82,37 +82,75 @@ def handle(dash,key,conn):
 
 REBIND="Rebinding Sober (not sending WM_DELETE; a second instance cannot start)"
 CLOCK=re.compile(r"^(?:\[?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ])?[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z)?\]?\s+)")
+RUNTIME_LOG=re.compile(
+    r"\[[0-9]{2}:[0-9]{2}:[0-9]{2}\] (?:\[[^\[\]\r\n]{1,48}\] )?(INFO|DEBUG): ([^\r\n]+)"
+)
 REJOIN_WINDOW=6
+FAILURE_WINDOW=90
 CORDIAL_APP=CORDIAL_REF.split("/")[1]
 EXECUTABLES={"/app/bin/cordial-shell","/app/bin/cordial-run"}
 
 
+def matched_client(tasks,caller):
+    dash=getattr(tasks,"client_dashboard",None)
+    saved=getattr(dash,"match_saved",None)
+    key=os.getenv("RI_CLIENT","")
+    old=tasks.running.get(key)
+    if (not saved or old is None or saved[0] is not old or old.poll() is not None
+            or getattr(old,"prism_rejoin_handled",False)):
+        return None
+    rows=read_rows(ROOT)
+    row=rows.get(key,{})
+    if (approved(row) and getattr(old,"prism_identity",None)==(row["hash"],row["commit"])
+            and current_caller(tasks,rows,caller)):
+        return key,old
+    return None
+
+
+def queue_retry_close(tasks,caller,matched,now):
+    if matched is None:
+        return
+    key,old=matched
+    pending=getattr(caller,"rejoin_ticket",None)
+    if pending and pending[1] is old and now-pending[0]<=REJOIN_WINDOW:
+        return
+    ticket=(now,old)
+    caller.rejoin_ticket=ticket
+    tasks.request(("client-rejoin-close",caller,ticket),key)
+
+
 def observe_rejoin(tasks,caller,line):
-    """Recognise a close decision on the tracked macro's live output pipe."""
-    text=CLOCK.sub("",line.rstrip("\r\n"),count=1)
-    if text==REBIND:
-        caller.rebind_at=time.monotonic()
-    elif text=="Opening Roblox":
-        caller.rebind_at=None
-        caller.rejoin_ticket=None
-    elif text=="Closing Roblox":
+    """Follow explicit reconnect intent on the tracked macro's live stdout."""
+    text=line.rstrip("\r\n")
+    event=RUNTIME_LOG.fullmatch(text)
+    level,text=event.groups() if event else ("",CLOCK.sub("",text,count=1))
+    now=time.monotonic()
+    if text==REBIND and level in ("","INFO","DEBUG"):
+        caller.rebind_at=now
+    elif text=="Closing Roblox" and level in ("","INFO"):
         started=getattr(caller,"rebind_at",None)
         caller.rebind_at=None
-        now=time.monotonic()
-        if started is None or not 0<=now-started<=REJOIN_WINDOW:
-            return
-        dash=getattr(tasks,"client_dashboard",None)
-        saved=getattr(dash,"match_saved",None)
-        key=os.getenv("RI_CLIENT","")
-        old=tasks.running.get(key)
-        if not saved or old is None or saved[0] is not old or old.poll() is not None:
-            return
-        rows=read_rows(ROOT)
-        if not approved(rows.get(key,{})) or not current_caller(tasks,rows,caller):
-            return
-        ticket=(now,old)
-        caller.rejoin_ticket=ticket
-        tasks.request(("client-rejoin-close",caller,ticket),key)
+        if started is not None and 0<=now-started<=REJOIN_WINDOW:
+            queue_retry_close(tasks,caller,matched_client(tasks,caller),now)
+    elif level=="DEBUG" and text=="Rejoining: disconnect":
+        caller.rejoin_failure=None
+        queue_retry_close(tasks,caller,matched_client(tasks,caller),now)
+    elif level=="INFO" and text in ("Disconnected During Reconnect","Disconnected During Game Load"):
+        matched=matched_client(tasks,caller)
+        caller.rejoin_failure=(now,*matched) if matched else None
+    elif text=="Opening Roblox" and level in ("","INFO"):
+        caller.rebind_at=None
+        caller.rejoin_ticket=None
+        failed=getattr(caller,"rejoin_failure",None)
+        caller.rejoin_failure=None
+        if level=="INFO" and failed and 0<=now-failed[0]<=FAILURE_WINDOW:
+            matched=matched_client(tasks,caller)
+            if matched and matched[0]==failed[1] and matched[1] is failed[2]:
+                queue_retry_close(tasks,caller,matched,now)
+    elif level=="INFO" and text=="Game Loaded":
+        caller.rebind_at=None
+        caller.rejoin_failure=None
+        caller.rejoin_ticket=None
 
 
 def authorized(dash,key,row,old,caller):
@@ -206,6 +244,7 @@ def rejoin_close(dash,key,row,caller,ticket):
             return (getattr(caller,"rejoin_ticket",None) is ticket
                     and time.monotonic()-time_received<=REJOIN_WINDOW)
         if (not valid_ticket() or getattr(old,"prism_rejoin_handled",False)
+                or getattr(old,"prism_identity",None)!=(row["hash"],row["commit"])
                 or not authorized(dash,key,row,old,caller)):
             return
         old.prism_rejoin_handled=True

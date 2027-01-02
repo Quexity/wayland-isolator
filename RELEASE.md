@@ -1,4 +1,8 @@
-# Prism Isolator 2.2.22-experimental
+# Prism Isolator 2.2.23-experimental
+
+Prism recognizes Revolution 0.9e-prerelease1’s disconnect retry and the prefixed older rebind-and-close messages. It closes only the matched Cordial instance and waits for Revolution to send a fresh game request. Retry timing and Roblox server decisions remain with Revolution and Roblox.
+
+## Previous experimental release 2.2.22
 
 When an approved Revolution process requests a rebind and then announces that it is closing Roblox, Prism can close its matched Cordial instance. Prism waits for a fresh authorized launch request, preserving the link type and the macro’s retry delay. This does not change Roblox server decisions.
 
