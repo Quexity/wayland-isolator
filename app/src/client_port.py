@@ -1,5 +1,5 @@
 """Session-local receiver for the selected alternative. Only typed operations from approved private peers."""
-import configparser,os,re,socket,struct,threading,time
+import configparser,os,re,signal,socket,struct,threading,time
 from pathlib import Path
 from catalog import REV,approved_revolution,approved,read_rows,CORDIAL_REF
 from ownership import belongs
@@ -39,6 +39,7 @@ def serve(dash):
     listener=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET)
     listener.bind(str(addr))
     listener.listen(3)
+    dash.tasks.client_dashboard=dash
     def run():
         while True:
             conn,_=listener.accept()
@@ -79,29 +80,163 @@ def handle(dash,key,conn):
     emit(key,"Prism route accepted - "+kind)
     return True
 
-def route(dash,key,row,msg,url,caller):
-    tasks=dash.tasks
-    old=tasks.running.get(key)
+REBIND="Rebinding Sober (not sending WM_DELETE; a second instance cannot start)"
+CLOCK=re.compile(r"^(?:\[?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[T ])?[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z)?\]?\s+)")
+REJOIN_WINDOW=6
+CORDIAL_APP=CORDIAL_REF.split("/")[1]
+EXECUTABLES={"/app/bin/cordial-shell","/app/bin/cordial-run"}
+
+
+def observe_rejoin(tasks,caller,line):
+    """Recognise a close decision on the tracked macro's live output pipe."""
+    text=CLOCK.sub("",line.rstrip("\r\n"),count=1)
+    if text==REBIND:
+        caller.rebind_at=time.monotonic()
+    elif text=="Opening Roblox":
+        caller.rebind_at=None
+        caller.rejoin_ticket=None
+    elif text=="Closing Roblox":
+        started=getattr(caller,"rebind_at",None)
+        caller.rebind_at=None
+        now=time.monotonic()
+        if started is None or not 0<=now-started<=REJOIN_WINDOW:
+            return
+        dash=getattr(tasks,"client_dashboard",None)
+        saved=getattr(dash,"match_saved",None)
+        key=os.getenv("RI_CLIENT","")
+        old=tasks.running.get(key)
+        if not saved or old is None or saved[0] is not old or old.poll() is not None:
+            return
+        rows=read_rows(ROOT)
+        if not approved(rows.get(key,{})) or not current_caller(tasks,rows,caller):
+            return
+        ticket=(now,old)
+        caller.rejoin_ticket=ticket
+        tasks.request(("client-rejoin-close",caller,ticket),key)
+
+
+def authorized(dash,key,row,old,caller):
+    live=read_rows(ROOT)
+    current=live.get(key,{})
+    return (os.getenv("RI_CLIENT")==key and approved(current)
+            and (current["hash"],current["commit"])==(row["hash"],row["commit"])
+            and dash.tasks.running.get(key) is old and current_caller(dash.tasks,live,caller))
+
+
+def running_cordial(pid,old,commit):
+    try:
+        path=os.readlink(f"/proc/{pid}/exe")
+        if path in EXECUTABLES and verified(pid,old,CORDIAL_APP,commit):
+            return path
+    except (OSError,ValueError,KeyError,RuntimeError,TypeError):
+        pass
+    return None
+
+
+def terminate_client(dash,key,row,old,caller,allowed):
+    """Send TERM only to pinned Cordial executables under this launch, via pidfds."""
+    if not hasattr(os,"pidfd_open") or not hasattr(signal,"pidfd_send_signal"):
+        return False
+    if getattr(old,"prism_identity",None)!=(row["hash"],row["commit"]):
+        return False
+    fds={}
+    try:
+        with os.scandir("/proc") as entries:
+            for count,entry in enumerate(entries):
+                if count>=4096:
+                    return False
+                if not entry.name.isascii() or not entry.name.isdecimal():
+                    continue
+                pid=int(entry.name)
+                name=running_cordial(pid,old,row["commit"])
+                if name is None:
+                    continue
+                if name in fds:
+                    return False
+                try:
+                    fd=os.pidfd_open(pid)
+                except ProcessLookupError:
+                    continue
+                fds[name]=(fd,pid)
+        if not fds or not allowed() or not authorized(dash,key,row,old,caller):
+            return False
+        if any(running_cordial(pid,old,row["commit"])!=name for name,(_,pid) in fds.items()):
+            return False
+        # The shell alone may own the app lifecycle. Signal the runtime too
+        # when independently verified, never a process group or Flatpak globally.
+        for fd,_ in fds.values():
+            try:signal.pidfd_send_signal(fd,signal.SIGTERM)
+            except ProcessLookupError:pass
+        return True
+    finally:
+        for fd,_ in fds.values():os.close(fd)
+
+
+def wait_until_stopped(old,seconds):
+    deadline=time.monotonic()+seconds
+    while old.poll() is None and time.monotonic()<deadline:
+        time.sleep(.1)
+    return old.poll() is not None
+
+
+def stop_client(dash,key,row,old,caller,allowed,allow_signal):
+    if old is None or old.poll() is not None:
+        return True
+    if not allowed() or not authorized(dash,key,row,old,caller):
+        return False
     with dash.b.locked():
         groups,owners=dash.discover(dash.catalogue())
-        if key in groups:
-            ident=CORDIAL_REF.split("/")[1]
-            target=dash.verified(key,groups,owners,ident)
-            if not target or not verified(target[1],old,ident,row["commit"]):return False
-            if msg=="open":return bool(dash.request_window("focus",key,groups,owners))
-            if not dash.request_window("close",key,groups,owners):return False
-        elif old and old.poll() is None:return False
-    if old:
-        for _ in range(80):
-            if old.poll() is not None:break
-            time.sleep(.1)
-        else:return False
-    if msg=="close":return True
-    if caller.poll() is not None:return False
-    rows=read_rows(ROOT)
-    if not approved(rows.get(key,{})) or not current_caller(tasks,rows,caller):return False
-    tasks.commands.put_nowait((("client",url,caller),key))
-    return True
+        target=dash.verified(key,groups,owners,CORDIAL_APP)
+        sent=(target and verified(target[1],old,CORDIAL_APP,row["commit"])
+              and dash.request_window("close",key,groups,owners))
+    if sent and wait_until_stopped(old,2 if allow_signal else 8):
+        return True
+    if not allow_signal:
+        return False
+    if old.poll() is not None:
+        return True
+    return (terminate_client(dash,key,row,old,caller,allowed)
+            and wait_until_stopped(old,6))
+
+
+def rejoin_close(dash,key,row,caller,ticket):
+    with dash.tasks.client_route_lock:
+        time_received,old=ticket
+        def valid_ticket():
+            return (getattr(caller,"rejoin_ticket",None) is ticket
+                    and time.monotonic()-time_received<=REJOIN_WINDOW)
+        if (not valid_ticket() or getattr(old,"prism_rejoin_handled",False)
+                or not authorized(dash,key,row,old,caller)):
+            return
+        old.prism_rejoin_handled=True
+        if not stop_client(dash,key,row,old,caller,valid_ticket,True):
+            emit(key,"Prism retry close declined - client or approval changed")
+        else:
+            emit(key,"Prism retry closed Cordial; waiting for a fresh game request")
+
+
+def route(dash,key,row,msg,url,caller):
+    tasks=dash.tasks
+    with tasks.client_route_lock:
+        old=tasks.running.get(key)
+        allowed=lambda:current_caller(tasks,read_rows(ROOT),caller)
+        if not authorized(dash,key,row,old,caller):
+            return False
+        if msg=="open" and old and old.poll() is None:
+            with dash.b.locked():
+                groups,owners=dash.discover(dash.catalogue())
+                target=dash.verified(key,groups,owners,CORDIAL_APP)
+                return bool(target and verified(target[1],old,CORDIAL_APP,row["commit"])
+                            and dash.request_window("focus",key,groups,owners))
+        if not stop_client(dash,key,row,old,caller,allowed,msg in ("place","private","close")):
+            return False
+        if msg=="close":
+            return True
+        if not authorized(dash,key,row,old,caller):
+            return False
+        tasks.commands.put_nowait((("client",url,caller,old),key))
+        return True
+
 
 def status(dash,key,child,reason):
     # State transitions only. Cap changing failure reasons per runtime.

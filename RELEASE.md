@@ -1,4 +1,8 @@
-# Prism Isolator 2.2.20-experimental
+# Prism Isolator 2.2.22-experimental
+
+When an approved Revolution process requests a rebind and then announces that it is closing Roblox, Prism can close its matched Cordial instance. Prism waits for a fresh authorized launch request, preserving the link type and the macro’s retry delay. This does not change Roblox server decisions.
+
+## Previous experimental release 2.2.20
 
 Started sessions use a private login name and neutral home path. This keeps the desktop login name out of the usual guest account lookup and home path, including in Default. Existing profile files stay in place. Prism preserves the device identity and network setup, and this change does not change Relay seat limits.
 

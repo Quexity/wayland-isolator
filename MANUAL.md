@@ -1,4 +1,4 @@
-# Prism Isolator 2.2.20-experimental manual
+# Prism Isolator 2.2.22-experimental manual
 
 A local Linux desktop viewer for Cordial and other trusted X11 apps. Both Normal and Dev use approved Cordial. App library buttons open local file pickers. They do not transmit any files.
 
@@ -10,8 +10,8 @@ Normal is the default when no mode has been chosen. Stop all sessions to switch 
 
 Run the matching installer as your regular user.
 
-    bash Prism-Isolator-2.2.20-experimental-Revolution.sh --check
-    bash Prism-Isolator-2.2.20-experimental-Revolution.sh
+    bash Prism-Isolator-2.2.22-experimental-Revolution.sh --check
+    bash Prism-Isolator-2.2.22-experimental-Revolution.sh
 
 ## Cordial setup
 

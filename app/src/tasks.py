@@ -157,6 +157,7 @@ class Tasks:
         except OSError:self.report("Private dispatch diagnostics unavailable")
         #%end
         #%special
+        self.client_route_lock=threading.RLock()
         self.setup=""
         self.quick_login=False
         #%end
@@ -211,11 +212,17 @@ class Tasks:
                     self.startup_child=self.running.get(key)
                 elif action=="prepare-cordial":
                     self.prepare_cordial(key,row)
+                elif isinstance(action,tuple) and action[0]=="client-rejoin-close":
+                    from client_port import rejoin_close
+                    dash=getattr(self,"client_dashboard",None)
+                    if dash is not None:rejoin_close(dash,key,row,*action[1:])
                 elif isinstance(action,tuple) and action[0]=="client":
                     from catalog import approved
                     from client_port import current_caller
                     if approved(row) and key==os.getenv("RI_CLIENT") and current_caller(self,rows,action[2]):
-                        self.open(key,row,action[1],action[2])
+                        if self.running.get(key) is action[3]:
+                            self.open(key,row,action[1],action[2])
+                        else:emit(key,"Prism route declined - client changed before launch")
                     else:emit(key,"Prism route declined - approval or caller changed")
                 #%end
             except Exception as e:
@@ -314,6 +321,10 @@ class Tasks:
             if approved_revolution(row):
                 from startup import observe
                 observe(p,line)
+                from client_port import observe_rejoin
+                try:observe_rejoin(self,p,line)
+                except (OSError,ValueError,RuntimeError,KeyError):
+                    emit(key,"Prism retry close not available")
             #%end
             emit(key,line)
             m=re.search(r"ModuleNotFoundError: No module named '([a-zA-Z0-9_.-]+)'",line)
@@ -373,7 +384,7 @@ class Tasks:
         if overlay:child.launch_overlay=overlay
         self.running[key]=child
         #%special
-        if approved_revolution(row):child.prism_identity=(row["hash"],row["commit"])
+        if approved_revolution(row) or approved(row):child.prism_identity=(row["hash"],row["commit"])
         #%end
         threading.Thread(target=self.watch,args=(key,child,row),daemon=True).start()
         until=time.monotonic()+(40 if key in self.classes else 15)
